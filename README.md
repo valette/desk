@@ -133,6 +133,12 @@ cd desk
 npm install
 ```
 
+> [!NOTE]
+> If you encounter an error when starting `node desk.js` stating `Failed to load native module: pty.node` (common on newer Node.js versions lacking prebuilt binaries), rebuild the native module:
+> ```bash
+> npm rebuild node-pty
+> ```
+
 To install binary addons for 3D data visualization (requires VTK and CMake):
 
 ```bash
