@@ -18,6 +18,7 @@ const { test } = require('shelljs');
 const certificateFile = path.join( __dirname, "certificate.pem" ),
       deskDir         = actions.getRootDir(),
       homeURL         = process.env.DESK_PREFIX ? ( "/" + process.env.DESK_PREFIX + "/" ) : '/',
+      localOnly       = !!process.env.DESK_LOCAL_ONLY,
       port            = process.env.PORT || 8080,
       passwordFile    = path.join( deskDir, "password.json" ),
       privateKeyFile  = path.join( __dirname, "privatekey.pem" ),
@@ -59,8 +60,36 @@ function authenticate ( authorization ) {
 
 }
 
+// detect loopback addresses : 127.0.0.0/8, IPv4-mapped and IPv6 loopback (::1)
+function isLoopback ( ip ) {
+
+	if ( !ip ) return false;
+	const address = String( ip ).toLowerCase();
+	return address.startsWith( '127.' ) || address.startsWith( '::ffff:127.' ) || address === '::1';
+
+}
+
+// "local only" mode : only accept clients connecting from the same machine.
+// x-forwarded-for is only trusted when the direct connection itself comes from
+// a same-machine (loopback) proxy, so a remote client cannot spoof it.
+function isLocalClient ( remoteAddress, headers ) {
+
+	if ( !isLoopback( remoteAddress ) ) return false;
+	const forwarded = headers && headers[ 'x-forwarded-for' ];
+	if ( !forwarded ) return true;
+	const client = String( forwarded ).split( ',' )[ 0 ].trim();
+	return isLoopback( client );
+
+}
+
 const app = express()
 	.use( ( req, res, next ) => {
+
+		if ( localOnly && !isLocalClient( req.socket.remoteAddress, req.headers ) ) {
+
+			return res.sendStatus( 403 );
+
+		}
 
 		if ( publicDirs[ req.path.slice( homeURL.length ).split( '/' )[ 0 ] ] ) {
 
@@ -202,6 +231,7 @@ function log ( message ) {
 }
 
 log( "Start : " + new Date().toLocaleString() );
+if ( localOnly ) log( "local only : only clients from the same computer are allowed" );
 
 let publicDirs = {};
 
@@ -253,6 +283,7 @@ io.on( 'connection', socket => {
 
 	try {
 
+		if ( localOnly && !isLocalClient( socket.handshake.address, socket.request.headers ) ) throw new Error( 'not local' );
 		authenticate( socket.request.headers.authorization );
 
 	} catch ( e ) { return socket.disconnect(); }
@@ -289,6 +320,7 @@ if ( actions.getSettings().permissions ) io.of( '/xterm' ).on( 'connection', soc
 
 	try {
 
+		if ( localOnly && !isLocalClient( socket.handshake.address, socket.request.headers ) ) throw new Error( 'not local' );
 		authenticate( socket.request.headers.authorization );
 
 	} catch ( e ) { return socket.disconnect(); }
@@ -298,6 +330,8 @@ if ( actions.getSettings().permissions ) io.of( '/xterm' ).on( 'connection', soc
 		if ( terms[ options.name ] ) return;
 		log( "new terminal : " + options.name );
 		io.of( '/xterm' + options.name ).on( 'connection', socket => {
+
+			if ( localOnly && !isLocalClient( socket.handshake.address, socket.request.headers ) ) return socket.disconnect();
 
 			const term = pty.spawn(process.platform === 'win32' ? 'cmd.exe' : 'bash', [], {
 

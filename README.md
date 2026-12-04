@@ -161,6 +161,16 @@ DESK is configured through environment variables:
 | `PORT` | HTTP port the server listens on | `8080` |
 | `DESK_PREFIX` | URL path prefix (e.g. `desk` → served under `/desk/`) | `/` |
 | `DESK_SINGLE` | Disable the IPC server and cron cache cleaner | unset |
+| `DESK_LOCAL_ONLY` | Only allow logins from the same computer as the server (loopback only) | unset |
+
+`DESK_LOCAL_ONLY=1` rejects HTTP requests and Socket.IO connections coming
+from any machine other than the one running the server (loopback: `127.0.0.0/8`,
+`::1`), before authentication. HTTP gets a `403`, Socket.IO clients are
+disconnected immediately. The `X-Forwarded-For` header is only trusted when the
+direct connection itself is loopback (e.g. coming through the local reverse
+proxy in [`proxy/`](proxy/)), so a remote client cannot spoof it. Note that the
+check gates access to the whole server, including
+[`public` data dirs](#root-directory-and-exposed-directories).
 
 ### Root directory and exposed directories
 

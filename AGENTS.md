@@ -50,6 +50,7 @@ implement actions itself — action execution lives in `desk-base`
 | `PORT` | HTTP port (default `8080`). |
 | `DESK_PREFIX` | URL path prefix, e.g. `desk` → served under `/desk/`. |
 | `DESK_SINGLE` | Disables the IPC server and cron cache cleaner (used in tests). |
+| `DESK_LOCAL_ONLY` | Only accept logins from the same machine as the server (loopback). |
 | `USER` | Default username when `password.json` is absent. |
 
 ## Testing
