@@ -111,7 +111,15 @@ const app = express()
 		}
 
 	} )
-	.use( compress() )
+	.use( compress( { filter : ( req, res ) => {
+
+		// Express serves .vtk files as "application/octet-stream", which the
+		// default compressible() check rejects, so they would always be sent
+		// uncompressed. Keep the default behaviour and additionally allow HTTP
+		// compression (gzip/deflate/br) for VTK files.
+		return compress.filter( req, res ) || /\.vtk$/i.test( req.path );
+
+	} } ) )
 	.set( 'trust proxy', true )
 	.use( express.urlencoded( { limit : '10mb', extended : true } ) )
 	.post( path.join( homeURL, '/upload' ), ( req, res ) => {
