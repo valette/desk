@@ -22,7 +22,10 @@ const certificateFile = path.join( __dirname, "certificate.pem" ),
       port            = process.env.PORT || 8080,
       passwordFile    = path.join( deskDir, "password.json" ),
       privateKeyFile  = path.join( __dirname, "privatekey.pem" ),
-      uploadDir       = path.join( deskDir, 'upload' ) + '/';
+      uploadDir       = path.join( deskDir, 'upload' ) + '/',
+      cookieOptions   = { maxAge : 365 * 24 * 3600 * 1000 },
+      authCookie      = 'deskAuth',
+      socketPath      = path.join( homeURL, 'socket.io' );
 
 process.title = "desk";
 let id = { username : process.env.USER, password : "password" };
@@ -50,7 +53,7 @@ function authenticate ( authorization ) {
 		else if (name && pass && name == id.username && sha1 == id.sha) {
 			delete id.sha;
 			id.sha256 = sha256;
-			fs.writeFileSync( passwordFile, JSON.stringify( id ) );
+			saveId();
 		};
 	//
 	} else {
@@ -100,11 +103,14 @@ const app = express()
 		try {
 
 			authenticate( req.headers.authorization );
-			res.cookie( 'homeURL', homeURL );
+			res.cookie( 'homeURL', homeURL, cookieOptions );
+			if ( id.username !== undefined ) res.cookie( authCookie, authCookieValue(), {
+				...cookieOptions, httpOnly : true, sameSite : 'lax', path : socketPath } );
 			return next();
 
 		} catch ( e ) {
 
+			res.cookie( 'homeURL', homeURL, cookieOptions );
 			res.setHeader( 'WWW-Authenticate', `Basic realm="desk${homeURL}"` );
 			res.sendStatus( 401 );
 
@@ -228,7 +234,7 @@ if ( fs.existsSync( privateKeyFile ) && fs.existsSync( certificateFile ) ) {
 
 }
 
-const io = socketIO( server, { path : path.join( homeURL, 'socket.io' ),
+const io = socketIO( server, { path : socketPath,
 	maxHttpBufferSize : 1e8 } );
 
 function log ( message ) {
@@ -280,7 +286,83 @@ if ( id.password ) {
 	shasum.update( id.password );
 	id.sha256 = shasum.digest( 'hex' );
 	delete id.password;
+	saveId();
+
+}
+
+// Add a signing secret used for the auth cookie (kept next to the password
+// hash so it survives restarts and password file rewrites).
+function saveId () {
+
 	fs.writeFileSync( passwordFile, JSON.stringify( id ) );
+	try { fs.chmodSync( passwordFile, '0600' ); } catch ( e ) {}
+
+}
+
+if ( !id.secret ) {
+
+	id.secret = crypto.randomBytes( 32 ).toString( 'hex' );
+	saveId();
+
+}
+
+function signAuthValue ( value ) {
+
+	return crypto.createHmac( 'sha256', id.secret ).update( String( value ) ).digest( 'hex' );
+
+}
+
+function authCookieValue () {
+
+	// Signed over both the username and the password hash, so a password
+	// change invalidates previously issued auth cookies.
+	return id.username + '.' + signAuthValue( id.username + ':' + id.sha256 );
+
+}
+
+function checkAuthCookie ( headers ) {
+
+	// Disabled when no username is configured (auth off).
+	if ( id.username === undefined ) return true;
+
+	// Accept if ANY deskAuth cookie in the header is valid (a browser can
+	// hold both a stale path=/ cookie and the current path=socket.io one).
+	const cookies = ( ( headers && headers.cookie ) || '' ).match(
+		new RegExp( '(?:^|;\\s*)' + authCookie + '=(?:"([^"]*)"|([^;]*))', 'g' ) );
+	if ( !cookies ) return false;
+
+	for ( let c of cookies ) {
+
+		c = c.split( '=' ).slice( 1 ).join( '=' ).replace( /^"(.*)"$/, '$1' );
+		const value = decodeURIComponent( c );
+		const i = value.lastIndexOf( '.' );
+		if ( i < 0 ) continue;
+
+		const user = value.slice( 0, i ), mac = value.slice( i + 1 );
+		if ( user !== id.username ) continue;
+
+		const expected = Buffer.from( signAuthValue( user + ':' + id.sha256 ) );
+		const actual = Buffer.from( mac );
+		if ( actual.length === expected.length && crypto.timingSafeEqual( actual, expected ) ) return true;
+
+	}
+
+	return false;
+
+}
+
+function socketAuthorized ( headers ) {
+
+	try {
+
+		// Cookies are the only credential browsers attach to both polling and
+		// WebSocket handshakes in every session (Basic auth headers are never
+		// sent on ws:// upgrades and may be missing on fresh poll sessions).
+		if ( checkAuthCookie( headers ) ) return true;
+		authenticate( headers.authorization );
+		return true;
+
+	} catch ( e ) { return false; }
 
 }
 
@@ -292,7 +374,7 @@ io.on( 'connection', socket => {
 	try {
 
 		if ( localOnly && !isLocalClient( socket.handshake.address, socket.request.headers ) ) throw new Error( 'not local' );
-		authenticate( socket.request.headers.authorization );
+		if ( !socketAuthorized( socket.request.headers ) ) throw new Error( 'bad auth' );
 
 	} catch ( e ) { return socket.disconnect(); }
 
@@ -316,7 +398,7 @@ io.on( 'connection', socket => {
 			const shasum = crypto.createHash( 'sha256' );
 			shasum.update( password );
 			id.sha256 = shasum.digest( 'hex' );
-			fs.writeFileSync( passwordFile, JSON.stringify( id ) );
+			saveId();
 
 		} );
 
@@ -329,7 +411,7 @@ if ( actions.getSettings().permissions ) io.of( '/xterm' ).on( 'connection', soc
 	try {
 
 		if ( localOnly && !isLocalClient( socket.handshake.address, socket.request.headers ) ) throw new Error( 'not local' );
-		authenticate( socket.request.headers.authorization );
+		if ( !socketAuthorized( socket.request.headers ) ) throw new Error( 'bad auth' );
 
 	} catch ( e ) { return socket.disconnect(); }
 
