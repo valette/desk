@@ -33,8 +33,8 @@ describe( 'agent-keys', () => {
 		assert.strictEqual( fs.existsSync( storeFile ), false, 'store not created before first issue' );
 		assert.deepStrictEqual( agentKeys.listKeys(), [] );
 
-		const k1 = agentKeys.issueKey( { hours : 1, label : 'k1', preset : 'ui-dev' } );
-		const k2 = agentKeys.issueKey( { hours : 1, label : 'k2', preset : 'read-only' } );
+		const k1 = agentKeys.issueKey( { hours : 1, label : 'k1' } );
+		const k2 = agentKeys.issueKey( { hours : 1, label : 'k2' } );
 		assert.ok( k1.keyId.startsWith( 'ak_' ) );
 		assert.ok( /^[0-9a-f]{64}$/.test( k1.token ) );
 		assert.strictEqual( k1.status, 'active' );
@@ -53,7 +53,7 @@ describe( 'agent-keys', () => {
 
 		const v1 = agentKeys.verifyToken( k1.token );
 		assert.strictEqual( v1.keyId, k1.keyId );
-		assert.strictEqual( v1.preset, 'ui-dev' );
+		assert.strictEqual( v1.label, 'k1' );
 		assert.strictEqual( agentKeys.verifyToken( 'deadbeef' ), null );
 
 		assert.strictEqual( agentKeys.revokeKey( k1.keyId ), true );
@@ -69,7 +69,7 @@ describe( 'agent-keys', () => {
 
 	test( 'expired keys are rejected by verifyToken', () => {
 
-		const k = agentKeys.issueKey( { hours : 1, label : 'exp', preset : 'ui-dev' } );
+		const k = agentKeys.issueKey( { hours : 1, label : 'exp' } );
 		const store = JSON.parse( fs.readFileSync( storeFile, 'utf8' ) );
 		store.keys[ 0 ].expiry = Date.now() - 1000;
 		fs.writeFileSync( storeFile, JSON.stringify( store ) );
@@ -79,85 +79,19 @@ describe( 'agent-keys', () => {
 
 	} );
 
-	test( 'resolveScope handles presets, custom overrides, readOnly, and unknown presets', () => {
+	test( 'normalizeRelPath and extractTopDir reject absolute and escaping paths', () => {
 
-		assert.throws( () => agentKeys.resolveScope( 'nope' ), /unknown access key preset/ );
+		assert.strictEqual( agentKeys.normalizeRelPath( 'code/app.js' ), 'code/app.js' );
+		assert.strictEqual( agentKeys.normalizeRelPath( 'data/sub/dir/' ), 'data/sub/dir' );
+		assert.strictEqual( agentKeys.normalizeRelPath( 'data\\sub\\a.js' ), 'data/sub/a.js' );
+		assert.strictEqual( agentKeys.normalizeRelPath( '/etc/passwd' ), null );
+		assert.strictEqual( agentKeys.normalizeRelPath( '../secret' ), null );
+		assert.strictEqual( agentKeys.normalizeRelPath( 'code/../../secret' ), null );
+		assert.strictEqual( agentKeys.normalizeRelPath( '.' ), null );
+		assert.strictEqual( agentKeys.normalizeRelPath( '' ), null );
 
-		const full = agentKeys.resolveScope();
-		assert.deepStrictEqual( full.actions, [ '*' ] );
-		assert.strictEqual( full.manage, true );
-		assert.strictEqual( full.terminal, true );
-
-		const custom = agentKeys.resolveScope( 'ui-dev', { readOnly : true, writableDirs : [ 'code' ] } );
-		assert.strictEqual( custom.readOnly, true );
-		assert.deepStrictEqual( custom.writableDirs, [], 'readOnly forces writableDirs empty' );
-
-	} );
-
-	test( 'checkAction enforces ui-dev preset rules', () => {
-
-		const k = agentKeys.issueKey( { preset : 'ui-dev', label : 'ui' } );
-		const ctx = agentKeys.verifyToken( k.token );
-
-		assert.strictEqual( agentKeys.checkAction( ctx, { action : 'search_files', roots : [ 'apidata', 'code' ] } ), null );
-		assert.strictEqual( agentKeys.checkAction( ctx, { action : 'search_files', roots : [ 'data' ] } ), null );
-		assert.deepStrictEqual( agentKeys.checkAction( ctx, { action : 'search_files' } ), { roots : [ 'data', 'code' ] } );
-		assert.strictEqual( agentKeys.checkAction( ctx, { action : 'write_string', output_directory : 'code', file_name : 'app.js', data : 'x' } ), null );
-		assert.strictEqual( agentKeys.checkAction( ctx, { action : 'write_string', output_directory : 'data/sub', file_name : 'x.txt', data : 'x' } ), null );
-		assert.strictEqual( agentKeys.checkAction( ctx, { action : 'ls', directory : 'code' } ), null );
-		assert.strictEqual( agentKeys.checkAction( ctx, { action : 'exists', path : 'code/app.js' } ), null );
-
-		assert.throws( () => agentKeys.checkAction( ctx, { action : 'pwd' } ), /forbidden/ );
-		assert.throws( () => agentKeys.checkAction( ctx, { action : 'sleep', time_in_seconds : 1 } ), /forbidden/ );
-		assert.throws( () => agentKeys.checkAction( ctx, { action : 'delete_directory', directory : 'code' } ), /forbidden/ );
-		assert.throws( () => agentKeys.checkAction( ctx, { manage : 'list' } ), /forbidden/ );
-		assert.throws( () => agentKeys.checkAction( ctx, { manage : 'kill', actionHandle : '1' } ), /forbidden/ );
-		assert.throws( () => agentKeys.checkAction( ctx, { action : 'write_string', output_directory : 'apidata', file_name : 'x.js', data : 'x' } ), /not writable/ );
-		assert.throws( () => agentKeys.checkAction( ctx, { action : 'write_string', output_directory : 'code', file_name : '../password.json', data : 'x' } ), /forbidden/ );
-		assert.throws( () => agentKeys.checkAction( ctx, { action : 'write_string', file_name : '/etc/passwd', data : 'x' } ), /forbidden/ );
-		assert.throws( () => agentKeys.checkAction( ctx, { action : 'search_files', roots : [ 'cache' ] } ), /not allowed/ );
-		assert.throws( () => agentKeys.checkAction( ctx, { action : 'search_files', roots : [ 'actions' ] } ), /not allowed/ );
-		assert.throws( () => agentKeys.checkAction( ctx, { action : 'ls', directory : 'cache' } ), /not allowed/ );
-
-	} );
-
-	test( 'checkAction enforces read-only preset rules', () => {
-
-		const k = agentKeys.issueKey( { preset : 'read-only', label : 'ro' } );
-		const ctx = agentKeys.verifyToken( k.token );
-
-		assert.strictEqual( agentKeys.checkAction( ctx, { action : 'search_files', roots : [ 'apidata' ] } ), null );
-		assert.strictEqual( agentKeys.checkAction( ctx, { action : 'ls', directory : 'data' } ), null );
-		assert.throws( () => agentKeys.checkAction( ctx, { action : 'write_string', output_directory : 'code', file_name : 'x.js', data : 'x' } ), /forbidden/ );
-		assert.throws( () => agentKeys.checkAction( ctx, { action : 'mkdirp', directory : 'data/new' } ), /forbidden/ );
-
-	} );
-
-	test( 'checkAction enforces path-prefix scoping', () => {
-
-		const k = agentKeys.issueKey( {
-			preset : 'ui-dev',
-			label : 'prefix',
-			scope : {
-				writableDirs : [ 'data/my-app' ],
-				dataDirs : [ 'data/my-app', 'apidata', 'desk-ui-docs', 'agent-ui' ]
-			}
-		} );
-		const ctx = agentKeys.verifyToken( k.token );
-
-		// Allowed inside prefix
-		assert.strictEqual( agentKeys.checkAction( ctx, { action : 'write_string', output_directory : 'data/my-app', file_name : 'app.js', data : 'ok' } ), null );
-		assert.strictEqual( agentKeys.checkAction( ctx, { action : 'write_string', output_directory : 'data/my-app/sub', file_name : 'view.js', data : 'ok' } ), null );
-		assert.strictEqual( agentKeys.checkAction( ctx, { action : 'ls', directory : 'data/my-app' } ), null );
-		assert.strictEqual( agentKeys.isPrefixAncestor( ctx.scope.dataDirs, 'data' ), true );
-		assert.strictEqual( agentKeys.isPrefixAncestor( ctx.scope.dataDirs, 'data/other' ), false );
-
-		// Denied outside prefix or sibling names sharing string prefix
-		assert.throws( () => agentKeys.checkAction( ctx, { action : 'write_string', output_directory : 'data', file_name : 'other.js', data : 'no' } ), /forbidden/ );
-		assert.throws( () => agentKeys.checkAction( ctx, { action : 'write_string', output_directory : 'data/my-app2', file_name : 'x.js', data : 'no' } ), /forbidden/ );
-		assert.throws( () => agentKeys.checkAction( ctx, { action : 'write_string', output_directory : 'data/my-app', file_name : '../other.js', data : 'no' } ), /forbidden/ );
-		assert.throws( () => agentKeys.checkAction( ctx, { action : 'search_files', roots : [ 'data' ] } ), /not allowed/ );
-		assert.strictEqual( agentKeys.checkAction( ctx, { action : 'search_files', roots : [ 'apidata' ] } ), null );
+		assert.strictEqual( agentKeys.extractTopDir( 'data/my-app/app.js' ), 'data' );
+		assert.strictEqual( agentKeys.extractTopDir( '../secret' ), null );
 
 	} );
 

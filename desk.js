@@ -20,7 +20,8 @@ const { test } = require('shelljs');
 const certificateFile = path.join( __dirname, "certificate.pem" ),
       deskDir         = actions.getRootDir(),
       homeURL         = process.env.DESK_PREFIX ? ( "/" + process.env.DESK_PREFIX + "/" ) : '/',
-      agentEnabled    = !process.env.DESK_NO_AGENT,
+      agentDisabledByEnv = !!process.env.DESK_NO_AGENT,
+      agentJsonFile   = path.join( __dirname, 'agent/agent.json' ),
       localOnly       = !!process.env.DESK_LOCAL_ONLY,
       port            = process.env.PORT || 8080,
       passwordFile    = path.join( deskDir, "password.json" ),
@@ -30,12 +31,46 @@ const certificateFile = path.join( __dirname, "certificate.pem" ),
       authCookie      = 'deskAuth',
       socketPath      = path.join( homeURL, 'socket.io' );
 
+let agentIncluded = false;
+let agentRouter = null;
+
+function isAgentEnabled () {
+
+	if ( agentDisabledByEnv ) return false;
+	const settings = actions.getSettings() || {};
+	return settings.agent !== false;
+
+}
+
+function getAgentRouter () {
+
+	if ( !agentRouter ) {
+
+		agentRouter = createAgentRouter( {
+			actions,
+			agentKeys,
+			deskDir,
+			homeURL,
+			socketPath,
+			deskUiDir : path.join( __dirname, 'node_modules/desk-ui' )
+		} );
+
+	}
+	return agentRouter;
+
+}
+
 process.title = "desk";
 let id = { username : process.env.USER, password : "password" };
 fs.mkdirsSync( deskDir );
 fs.mkdirsSync( uploadDir );
 actions.include( __dirname + '/extensions' );
-if ( agentEnabled ) actions.include( __dirname + '/agent/agent.json' );
+if ( isAgentEnabled() ) {
+
+	agentIncluded = true;
+	actions.include( agentJsonFile );
+
+}
 
 // Temporary access key support : an optional short-lived key usable instead of
 // the username/password pair for a session. Issued/revoked at will by the
@@ -71,6 +106,7 @@ function accessKeyStatus () {
 }
 
 const SECRET_FILES = new Set( [ 'password.json', 'agent-keys.json', 'agent-keys.log' ] );
+const AGENT_DIRS   = new Set( [ 'apidata', 'desk-ui-docs', 'agent-ui' ] );
 
 function normalizedRelPath ( reqPath ) {
 
@@ -83,30 +119,13 @@ function normalizedRelPath ( reqPath ) {
 
 function resolveToken ( candidate ) {
 
-	if ( !agentEnabled ) return null;
+	if ( !isAgentEnabled() ) return null;
 	if ( tokenMatches( candidate ) ) {
 
-		return { kind : 'token', keyId : 'legacy', scope : null, hash : id.tokenHash, expiry : id.tokenExpiry };
+		return { kind : 'token', keyId : 'legacy', hash : id.tokenHash, expiry : id.tokenExpiry };
 
 	}
 	return agentKeys.verifyToken( candidate );
-
-}
-
-function enforceHttpScope ( req, res, auth ) {
-
-	if ( !auth || auth.kind !== 'token' || !auth.scope ) return true;
-	const rel = normalizedRelPath( req.path );
-	const firstSeg = rel.split( '/' )[ 0 ];
-	const configuredDirs = ( actions.getSettings() || {} ).dataDirs || {};
-	if ( firstSeg && Object.prototype.hasOwnProperty.call( configuredDirs, firstSeg ) &&
-		!agentKeys.isPathAllowed( auth.scope.dataDirs, rel ) ) {
-
-		res.sendStatus( 403 );
-		return false;
-
-	}
-	return true;
 
 }
 
@@ -115,7 +134,7 @@ function authenticate ( authorization ) {
 	if ( id.username === undefined ) return { kind : 'user' };
 
 	if ( typeof authorization === 'string' && /^Bearer /i.test( authorization ) ) {
-		if ( !agentEnabled ) throw new Error( 'bad auth' );
+		if ( !isAgentEnabled() ) throw new Error( 'bad auth' );
 		const tok = resolveToken( authorization.slice( 7 ).trim() );
 		if ( tok ) return tok;
 		throw new Error( 'bad auth' );
@@ -171,15 +190,6 @@ function isLocalClient ( remoteAddress, headers ) {
 
 }
 
-const agentRouter = agentEnabled ? createAgentRouter( {
-	actions,
-	agentKeys,
-	deskDir,
-	homeURL,
-	socketPath,
-	deskUiDir : path.join( __dirname, 'node_modules/desk-ui' )
-} ) : null;
-
 const app = express()
 	.use( ( req, res, next ) => {
 
@@ -193,6 +203,16 @@ const app = express()
 		if ( SECRET_FILES.has( normalizedRelPath( req.path ).toLowerCase() ) ) {
 
 			return res.sendStatus( 403 );
+
+		}
+
+		// Allow switching back from a token session (or user session) by
+		// clearing the deskAuth cookie before auth middleware runs.
+		if ( req.method === 'GET' && req.path === path.join( homeURL, 'logout' ) ) {
+
+			res.setHeader( 'Referrer-Policy', 'no-referrer' );
+			res.clearCookie( authCookie, { httpOnly : true, sameSite : 'lax', path : homeURL, secure : !!req.secure } );
+			return res.redirect( 302, homeURL );
 
 		}
 
@@ -215,7 +235,31 @@ const app = express()
 
 		try {
 
-			// The auth cookie (set below on any successful authentication) is
+			// A temporary access key may be passed as ?token=<key>. Check it
+			// before any existing cookie so a fresh URL token always replaces
+			// a stale deskAuth cookie, then 302-strip it on HTML requests.
+			const queryToken = req.query && req.query.token;
+			const queryAuth = isAgentEnabled() ? resolveToken( queryToken ) : null;
+			if ( queryAuth ) {
+
+				req._deskAuth = queryAuth;
+				req._deskAuthMethod = 'query';
+				res.cookie( 'homeURL', homeURL, secureCookies );
+				if ( id.username !== undefined ) res.cookie( authCookie, tokenAuthCookieValue( queryAuth ), {
+					...secureCookies, httpOnly : true, sameSite : 'lax', path : homeURL } );
+
+				if ( /text\/html/i.test( req.headers.accept || '' ) ) {
+
+					const clean = new URL( req.originalUrl, 'http://desk' );
+					clean.searchParams.delete( 'token' );
+					return res.redirect( 302, clean.pathname + clean.search + clean.hash );
+
+				}
+				return next();
+
+			}
+
+			// The auth cookie (set on any successful authentication) is
 			// accepted for every path, so a single login covers the web UI,
 			// data dirs and the socket — no repeated Basic prompts.
 			const cookieAuth = checkAuthCookie( req.headers );
@@ -230,50 +274,19 @@ const app = express()
 					return res.redirect( 302, clean.pathname + clean.search + clean.hash );
 
 				}
-				if ( !enforceHttpScope( req, res, cookieAuth ) ) return;
 				return next();
 
 			}
 
-			// A temporary access key may be passed as ?token=<key> (e.g. from a
-			// plain browser address bar). It bootstraps a token-bound auth
-			// cookie (invalidated immediately on revoke/expiry); the session
-			// then continues on the cookie as usual. When the key was supplied
-			// in the URL we redirect to the same URL without it, so the key
-			// leaves the address bar, browser history and referrer immediately.
-			const queryToken = req.query && req.query.token;
-			const queryAuth = agentEnabled ? resolveToken( queryToken ) : null;
-			if ( !queryAuth ) {
-
-				const auth = authenticate( req.headers.authorization );
-				req._deskAuth = auth;
-				req._deskAuthMethod = 'header';
-				res.cookie( 'homeURL', homeURL, secureCookies );
-				if ( id.username !== undefined ) {
-					const cookieVal = auth.kind === 'token' ? tokenAuthCookieValue( auth ) : authCookieValue();
-					res.cookie( authCookie, cookieVal, {
-						...secureCookies, httpOnly : true, sameSite : 'lax', path : homeURL } );
-				}
-				if ( !enforceHttpScope( req, res, auth ) ) return;
-				return next();
-
-			}
-
-			req._deskAuth = queryAuth;
-			req._deskAuthMethod = 'query';
+			const auth = authenticate( req.headers.authorization );
+			req._deskAuth = auth;
+			req._deskAuthMethod = 'header';
 			res.cookie( 'homeURL', homeURL, secureCookies );
-			if ( id.username !== undefined ) res.cookie( authCookie, tokenAuthCookieValue( queryAuth ), {
-				...secureCookies, httpOnly : true, sameSite : 'lax', path : homeURL } );
-
-			if ( /text\/html/i.test( req.headers.accept || '' ) ) {
-
-				const clean = new URL( req.originalUrl, 'http://desk' );
-				clean.searchParams.delete( 'token' );
-				return res.redirect( 302, clean.pathname + clean.search + clean.hash );
-
+			if ( id.username !== undefined ) {
+				const cookieVal = auth.kind === 'token' ? tokenAuthCookieValue( auth ) : authCookieValue();
+				res.cookie( authCookie, cookieVal, {
+					...secureCookies, httpOnly : true, sameSite : 'lax', path : homeURL } );
 			}
-
-			if ( !enforceHttpScope( req, res, queryAuth ) ) return;
 			return next();
 
 		} catch ( e ) {
@@ -345,17 +358,6 @@ const app = express()
 
 			}
 
-			const auth = req._deskAuth;
-			if ( auth && auth.kind === 'token' && auth.scope ) {
-
-				if ( auth.scope.readOnly || !agentKeys.isPathAllowed( auth.scope.writableDirs, relDir ) ) {
-
-					return res.status( 403 ).send( 'upload forbidden for key scope' );
-
-				}
-
-			}
-
 			try {
 
 				await actions.validatePathAsync( parts[ 0 ] );
@@ -393,14 +395,19 @@ const app = express()
 	} )
 	.use( path.join( homeURL, 'agent' ), ( req, res, next ) => {
 
-		if ( !agentEnabled ) return res.sendStatus( 404 );
-		return agentRouter( req, res, next );
+		if ( !isAgentEnabled() ) return res.sendStatus( 404 );
+		return getAgentRouter()( req, res, next );
 
 	} )
 	.use( homeURL,
 		express.static( __dirname + '/node_modules/desk-ui/compiled/dist' ),
 		( req, res, next ) => {
 
+			if ( !isAgentEnabled() && AGENT_DIRS.has( normalizedRelPath( req.path ).split( '/' )[ 0 ] ) ) {
+
+				return res.sendStatus( 404 );
+
+			}
 			// Ensure edited client scripts (?script=<dataDir>/<path>.js) always revalidate
 			if ( /\.js$/i.test( req.path ) ) res.setHeader( 'Cache-Control', 'no-cache' );
 			next();
@@ -558,14 +565,14 @@ function checkAuthCookie ( headers ) {
 
 		if ( principal.startsWith( 'token:' ) ) {
 
-			if ( !agentEnabled ) continue;
+			if ( !isAgentEnabled() ) continue;
 			const keyId = principal.slice( 6 );
 			let live;
 			if ( keyId === 'legacy' ) {
 
 				if ( !id.tokenHash ) continue;
 				if ( id.tokenExpiry && Date.now() > id.tokenExpiry ) continue;
-				live = { hash : id.tokenHash, expiry : id.tokenExpiry || 0, scope : null };
+				live = { hash : id.tokenHash, expiry : id.tokenExpiry || 0 };
 
 			} else {
 
@@ -574,9 +581,7 @@ function checkAuthCookie ( headers ) {
 				live = {
 					hash : entry.hash,
 					expiry : entry.expiry || 0,
-					label : entry.label || '',
-					preset : entry.preset || null,
-					scope : entry.scope
+					label : entry.label || ''
 				};
 
 			}
@@ -588,8 +593,6 @@ function checkAuthCookie ( headers ) {
 					kind : 'token',
 					keyId,
 					label : live.label || '',
-					preset : live.preset || null,
-					scope : live.scope || null,
 					hash : live.hash,
 					expiry : live.expiry
 				};
@@ -647,30 +650,7 @@ io.on( 'connection', socket => {
 	socket.emit( "actions updated", actions.getSettings() );
 
 	socket.on( 'disconnect', () => log( new Date().toString() + ': disconnect : ' + ip ) )
-		.on( 'action', action => {
-
-			const reqAction = Object.assign( {}, action );
-			reqAction.handle = '' + ( reqAction.handle || Math.random() );
-			try {
-
-				const settings = actions.getSettings() || {};
-				const actionDef = reqAction.action !== undefined && settings.actions ?
-					settings.actions[ '' + reqAction.action ] : null;
-				const overrides = agentKeys.checkAction( auth, reqAction, actionDef );
-				if ( overrides && overrides.roots ) reqAction.roots = overrides.roots;
-
-			} catch ( e ) {
-
-				return socket.emit( 'action finished', {
-					handle : reqAction.handle,
-					status : 'ERROR',
-					error : { message : String( e ) }
-				} );
-
-			}
-			actions.execute( reqAction );
-
-		} )
+		.on( 'action', action => actions.execute( action ) )
 		.on( 'setEmitLog', log => actions.setEmitLog( log ) )
         .on( 'checkPassword', (currPass) => {
 			if ( auth.kind === 'token' ) return socket.emit( 'checkPasswordResult', false );
@@ -690,7 +670,7 @@ io.on( 'connection', socket => {
 		} )
 		.on( 'accessKey', ( payload, ack ) => {
 
-			if ( !agentEnabled ) {
+			if ( !isAgentEnabled() ) {
 
 				if ( ack ) ack( { error : 'agent access is disabled' } );
 				return;
@@ -774,18 +754,15 @@ io.on( 'connection', socket => {
 
 				} else if ( payload.issue !== undefined ) {
 
-					const isMulti = payload.label !== undefined || payload.preset !== undefined ||
-						payload.scope !== undefined || !!payload.multi;
+					const isMulti = payload.label !== undefined || !!payload.multi;
 
 					if ( isMulti ) {
 
 						const created = agentKeys.issueKey( {
 							hours : payload.issue !== undefined ? payload.issue : ( payload.hours !== undefined ? payload.hours : 2 ),
-							label : payload.label,
-							preset : payload.preset,
-							scope : payload.scope
+							label : payload.label
 						} );
-						log( "agent key issued : " + created.keyId + " (preset " + ( created.preset || 'custom' ) + ")" );
+						log( "agent key issued : " + created.keyId );
 						// the key is returned once, at issue time only
 						if ( ack ) ack( { ...created, agentURL : homeURL + 'agent?token=' + created.token } );
 
@@ -845,6 +822,30 @@ function disconnectTokenSockets ( keyId ) {
 
 }
 
+function syncAgentState () {
+
+	const enabled = isAgentEnabled();
+	if ( enabled && !agentIncluded ) {
+
+		agentIncluded = true;
+		actions.include( agentJsonFile );
+
+	} else if ( !enabled ) {
+
+		disconnectTokenSockets();
+		if ( agentIncluded ) {
+
+			agentIncluded = false;
+			actions.exclude( agentJsonFile );
+
+		}
+
+	}
+
+}
+
+actions.on( 'actions updated', syncAgentState );
+
 if ( actions.getSettings().permissions ) io.of( '/xterm' ).on( 'connection', socket => {
 
 	let auth;
@@ -853,7 +854,6 @@ if ( actions.getSettings().permissions ) io.of( '/xterm' ).on( 'connection', soc
 		if ( localOnly && !isLocalClient( socket.handshake.address, socket.request.headers ) ) throw new Error( 'not local' );
 		auth = socketAuthorized( socket.request.headers );
 		if ( !auth ) throw new Error( 'bad auth' );
-		if ( auth.kind === 'token' && auth.scope && auth.scope.terminal === false ) throw new Error( 'terminal forbidden' );
 
 	} catch ( e ) { return socket.disconnect(); }
 
@@ -868,7 +868,6 @@ if ( actions.getSettings().permissions ) io.of( '/xterm' ).on( 'connection', soc
 			if ( localOnly && !isLocalClient( socket.handshake.address, socket.request.headers ) ) return socket.disconnect();
 			const termAuth = socketAuthorized( socket.request.headers );
 			if ( !termAuth ) return socket.disconnect();
-			if ( termAuth.kind === 'token' && termAuth.scope && termAuth.scope.terminal === false ) return socket.disconnect();
 			socket._deskAuth = termAuth;
 
 			const term = pty.spawn(process.platform === 'win32' ? 'cmd.exe' : 'bash', [], {

@@ -39,15 +39,17 @@ implement actions itself — action execution lives in `desk-base`
    a `?token=<key>` query parameter that bootstraps a **token-bound** `deskAuth`
    cookie (`token:<keyId>.<hmac>`, signed over the live key hash and expiry so
    revocation/expiry immediately invalidates bootstrapped cookie sessions and
-   disconnects active token sockets; HTML requests then get a `302` to the same
-   URL with the token stripped, even when a valid cookie is already present, so
-   it leaves the address bar and history). Scoped multi-keys live in
-   `<rootDir>/agent-keys.json` (chmod 0600, hashes only; presets `ui-dev`,
-   `read-only`, `full`, plus custom scopes) with `list`, `revoke` by `keyId`,
-   and `revokeAll` support via `accessKey`. Token-authenticated sockets cannot
-   change passwords or issue/revoke access keys (read-only `status` is allowed),
-   and secret files (`password.json`, `agent-keys.json`, `agent-keys.log`) are
-   never served over HTTP.
+   disconnects active token sockets; a valid `?token=` in the URL always
+   overrides any existing `deskAuth` cookie, and HTML requests then get a `302`
+   to the same URL with the token stripped so it leaves the address bar and
+   history). Full-capability multi-keys live in `<rootDir>/agent-keys.json`
+   (chmod 0600, hashes only) with `list`, `revoke` by `keyId`, and `revokeAll`
+   support via `accessKey`. Token-authenticated sockets cannot change passwords
+   or issue/revoke access keys (read-only `status` is allowed), and secret files
+   (`password.json`, `agent-keys.json`, `agent-keys.log`) are never served over
+   HTTP. Agent support can be toggled live via `"agent": true | false` in any
+   action config JSON file (e.g. `<rootDir>/extensions/*.json`), or disabled
+   permanently at startup via `DESK_NO_AGENT=1`.
    Every response sets `Referrer-Policy: no-referrer`; cookies are marked
    `Secure` only when `req.secure` (direct TLS or a trusted reverse proxy). See
    `agent-control-plan.md` for the agent-facing roadmap built on this.
@@ -69,9 +71,11 @@ implement actions itself — action execution lives in `desk-base`
    - `GET <homeURL>agent/search?q=<term>&roots=...` — `search_files` HTTP wrapper (scoped)
    Scoped key storage and enforcement live in `lib/agent-keys.js` (keeping
    `desk-base/lib/cl-rpc.js` auth-agnostic). `agent/agent.json` (loaded only
-   when `DESK_NO_AGENT` is unset) exposes hidden `apidata`, `desk-ui-docs`, and
-   `agent-ui` dataDirs plus `init: ["agent-ui/init.js"]`. `.js` files served
-   from `deskDir` set `Cache-Control: no-cache` for fast `?script=` iteration.
+   when agent support is enabled — toggled live by `"agent": true | false` in
+   action config JSON files, or forced off at startup via `DESK_NO_AGENT=1`)
+   exposes hidden `apidata`, `desk-ui-docs`, and `agent-ui` dataDirs plus
+   `init: ["agent-ui/init.js"]`. `.js` files served from `deskDir` set
+   `Cache-Control: no-cache` for fast `?script=` iteration.
 
 ## Environment variables
 
@@ -82,7 +86,7 @@ implement actions itself — action execution lives in `desk-base`
 | `DESK_PREFIX` | URL path prefix, e.g. `desk` → served under `/desk/`. |
 | `DESK_SINGLE` | Disables the IPC server and cron cache cleaner (used in tests). |
 | `DESK_LOCAL_ONLY` | Only accept logins from the same machine as the server (loopback). |
-| `DESK_NO_AGENT` | Disables all agent functionality at startup (`agent/agent.json`, `apidata`/`desk-ui-docs`/`agent-ui`, `/agent/*`, `agent-keys.json`, and all token/Bearer/`?token=`/`accessKey` auth). |
+| `DESK_NO_AGENT` | Disables all agent functionality at startup (`agent/agent.json`, `apidata`/`desk-ui-docs`/`agent-ui`, `/agent/*`, `agent-keys.json`, and all token/Bearer/`?token=`/`accessKey` auth), overriding `"agent": true` in action config files. |
 | `USER` | Default username when `password.json` is absent. |
 
 ## Testing

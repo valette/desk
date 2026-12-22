@@ -81,7 +81,7 @@
 
 		win = new qx.ui.window.Window( 'Agent Access Keys' );
 		win.setLayout( new qx.ui.layout.VBox( 8 ) );
-		win.set( { width : 560, height : 580, contentPadding : 10, allowClose : true, allowMinimize : false } );
+		win.set( { width : 560, height : 540, contentPadding : 10, allowClose : true, allowMinimize : false } );
 
 		// Issue new key form
 		const formGroup = new qx.ui.groupbox.GroupBox( 'Issue New Key' );
@@ -93,26 +93,12 @@
 		formGroup.add( new qx.ui.basic.Label( 'Label' ), { row : 0, column : 0 } );
 		formGroup.add( labelField, { row : 0, column : 1 } );
 
-		const presetBox = new qx.ui.form.SelectBox();
-		[ 'ui-dev', 'read-only', 'full' ].forEach( name => {
-
-			presetBox.add( new qx.ui.form.ListItem( name, null, name ) );
-
-		} );
-		formGroup.add( new qx.ui.basic.Label( 'Preset' ), { row : 1, column : 0 } );
-		formGroup.add( presetBox, { row : 1, column : 1 } );
-
 		const hoursField = new qx.ui.form.TextField( '4' );
-		formGroup.add( new qx.ui.basic.Label( 'Duration (hours)' ), { row : 2, column : 0 } );
-		formGroup.add( hoursField, { row : 2, column : 1 } );
-
-		const writableField = new qx.ui.form.TextField();
-		writableField.setPlaceholder( 'optional, e.g. code, data or data/my-app' );
-		formGroup.add( new qx.ui.basic.Label( 'Writable path(s)' ), { row : 3, column : 0 } );
-		formGroup.add( writableField, { row : 3, column : 1 } );
+		formGroup.add( new qx.ui.basic.Label( 'Duration (hours)' ), { row : 1, column : 0 } );
+		formGroup.add( hoursField, { row : 1, column : 1 } );
 
 		const issueBtn = new qx.ui.form.Button( 'Issue Key' );
-		formGroup.add( issueBtn, { row : 4, column : 1 } );
+		formGroup.add( issueBtn, { row : 2, column : 1 } );
 
 		win.add( formGroup );
 
@@ -182,7 +168,7 @@
 				const keys = ( res && res.keys ) || [];
 				if ( !keys.length ) {
 
-					listContainer.add( new qx.ui.basic.Label( 'No scoped agent keys.' ) );
+					listContainer.add( new qx.ui.basic.Label( 'No agent keys.' ) );
 					return;
 
 				}
@@ -191,12 +177,7 @@
 
 					const row = new qx.ui.container.Composite( new qx.ui.layout.HBox( 8 ).set( { alignY : 'middle' } ) );
 					row.set( { padding : 4 } );
-					const writable = ( key.scope && Array.isArray( key.scope.writableDirs ) && key.scope.writableDirs.length )
-						? key.scope.writableDirs.join( ', ' )
-						: 'read-only';
 					const info = ( key.label || key.keyId ) +
-						'  [' + ( key.preset || 'custom' ) + ']' +
-						'  write: ' + writable +
 						'  (' + ( key.status === 'expired' ? 'expired' : formatRemaining( key.remainingMs ) ) + ')';
 					row.add( new qx.ui.basic.Label( info ), { flex : 1 } );
 					const revokeBtn = new qx.ui.form.Button( 'Revoke' );
@@ -236,25 +217,9 @@
 
 			try {
 
-				const preset = presetBox.getSelection()[ 0 ].getModel();
 				const hours = Number( hoursField.getValue() ) || 4;
 				const label = ( labelField.getValue() || '' ).trim();
-				const payload = { issue : hours, label, preset };
-				const rawWritable = ( writableField.getValue() || '' ).trim();
-				if ( rawWritable && preset !== 'read-only' ) {
-
-					const writableDirs = rawWritable.split( ',' ).map( s => s.trim() ).filter( Boolean );
-					if ( writableDirs.length ) {
-
-						payload.scope = {
-							writableDirs,
-							dataDirs : Array.from( new Set( writableDirs.concat( [ 'apidata', 'desk-ui-docs', 'agent-ui' ] ) ) )
-						};
-
-					}
-
-				}
-				const res = await emitAccessKey( payload );
+				const res = await emitAccessKey( { issue : hours, label, multi : true } );
 				lastFullUrl = window.location.origin + res.agentURL;
 				lastPrompt = 'Connect to ' + lastFullUrl +
 					' (read it first for endpoints and conventions) and build a desk-ui interface.';
@@ -284,22 +249,76 @@
 
 	}
 
+	function getLogoutURL () {
+
+		const match = ( document.cookie || '' ).match( /(?:^|;\s*)homeURL=([^;]*)/ );
+		const base = match ? decodeURIComponent( match[ 1 ] ) : '/';
+		return base.replace( /\/+$/, '' ) + '/logout';
+
+	}
+
+	function openLogoutPrompt () {
+
+		const promptWin = new qx.ui.window.Window( 'Agent token session' ).set( {
+			layout : new qx.ui.layout.VBox( 10 ),
+			width : 400,
+			modal : true,
+			showMinimize : false,
+			showMaximize : false,
+			contentPadding : 14
+		} );
+
+		promptWin.add( new qx.ui.basic.Label(
+			'This browser session is currently authenticated with an agent access token. ' +
+			'Managing agent access keys requires a password-authenticated user session.'
+		).set( { rich : true, wrap : true } ) );
+
+		const buttons = new qx.ui.container.Composite( new qx.ui.layout.HBox( 8 ).set( { alignX : 'right' } ) );
+		const cancelBtn = new qx.ui.form.Button( 'Cancel' );
+		cancelBtn.addListener( 'execute', () => promptWin.close() );
+		const logoutBtn = new qx.ui.form.Button( 'Log out and sign in as user' );
+		logoutBtn.addListener( 'execute', () => {
+
+			window.location.href = getLogoutURL();
+
+		} );
+		buttons.add( cancelBtn );
+		buttons.add( logoutBtn );
+		promptWin.add( buttons );
+
+		promptWin.addListener( 'close', () => promptWin.destroy() );
+		promptWin.open();
+		promptWin.center();
+
+	}
+
+	function onMenuClick () {
+
+		socket.emit( 'accessKey', { list : true }, res => {
+
+			if ( !res || res.error ) {
+
+				openLogoutPrompt();
+				return;
+
+			}
+			openManager();
+
+		} );
+
+	}
+
 	function installMenu () {
 
 		const menu = settingsBtn.getMenu();
 		if ( menu.getChildren().some( c => c.getLabel && c.getLabel() === 'Agent access keys...' ) ) return;
 		const btn = new qx.ui.menu.Button( 'Agent access keys...' );
-		btn.addListener( 'execute', openManager );
+		btn.addListener( 'execute', onMenuClick );
 		menu.add( btn );
 
 	}
 
-	// Only show admin menu entry for owner (password-authenticated) sessions.
-	socket.emit( 'accessKey', { list : true }, res => {
-
-		if ( !res || res.error ) return;
-		installMenu();
-
-	} );
+	// Always show the menu entry; clicking checks whether this is an owner or token session.
+	installMenu();
 
 })();
