@@ -178,6 +178,37 @@ proxy in [`proxy/`](proxy/)), so a remote client cannot spoof it. Note that the
 check gates access to the whole server, including
 [`public` data dirs](#root-directory-and-exposed-directories).
 
+### Temporary access keys
+
+The server can also accept a short-lived, revocable **access key** in place of
+the username/password pair. It is **off by default** — Basic auth is unchanged
+until an owner issues one. The use case is handing a *scoped, expiring*
+credential to something that shouldn't get the account password: a remote
+agent, a CI job, or a plain browser tab.
+
+- **Issuing / revoking / status** go through the desk-web client
+  [`Actions.issueAccessKey(hours)`](https://github.com/valette/desk-web),
+  `revokeAccessKey()` and `getAccessKeyStatus()`, or over any authenticated
+  Socket.IO connection via the `accessKey` event. `hours` clamps to
+  `1/60 … 720` (default `2`).
+- The plaintext key is returned **once** at issue time; the server stores only
+  its SHA-256 hash (`tokenHash`) in `password.json`, next to `sha256`.
+- The key is accepted as `Authorization: Bearer <key>` on HTTP and on the
+  Socket.IO handshake, or as a `?token=<key>` query parameter that bootstraps
+  the regular session cookie (useful from an address bar). When the request
+  accepts HTML the server answers with a `302` to the same URL **without the
+  `token` parameter**, so the key leaves the address bar, history and access
+  logs. Every response sets `Referrer-Policy: no-referrer`; the cookie is only
+  marked `Secure` when the connection is actually HTTPS (`X-Forwarded-Proto` is
+  honoured behind the [`proxy/`](proxy/) reverse proxy).
+- Expired or revoked keys are refused (`401` on HTTP, socket handshake
+  rejected) — no restart needed. Revoking invalidates the key for all future
+  use, but browser sessions that already bootstrapped a `deskAuth` cookie from
+  it keep working until that cookie expires.
+- Action execution, the `password` event and `validatePath` dataDir rules are
+  unchanged: the key grants the same account scope as Basic auth, no more
+  (per-key scoping is on the roadmap — see `agent-control-plan.md`).
+
 ### Root directory and exposed directories
 
 `DESK_ROOTDIR` (default `~/desk`) is the base directory holding all server-side
@@ -218,16 +249,18 @@ DESK_ROOTDIR=/tmp/my-desk node desk.js
 ### Test pages (desk-web)
 
 The server can serve the small [desk-web](https://github.com/valette/desk-web)
-test pages (connect and run actions, use the filesystem, stream + kill) at
-`/web/...` — no express route or extra dependency needed. The pages are
-ordinary static files served through an exposed `dataDir`:
+test pages (connect and run actions, use the filesystem, stream + kill, and
+issue/revoke a temporary access key) at `/web/...` — no express route or extra
+dependency needed. The pages are ordinary static files served through an exposed
+`dataDir`:
 
 1. Build `desk-web`: `cd ../desk-web && npm run build` (copies `examples/*.html`
    into `dist/` alongside `desk-web.mjs`).
 2. `extensions/desk-web.json` declares a `web` dataDir pointing at
    `../desk-web/dist`, which `desk.js` resolves and serves under the root as
    `/web/...` (behind the usual Basic auth).
-3. Open e.g. `http://localhost:8080/web/example-01-actions.html?username=...&password=...`.
+3. Open e.g. `http://localhost:8080/web/example-01-actions.html?username=...&password=...`
+   — or `example-04-access-key.html` to try the access-key flow.
 
 The `web` dir is marked `listed:false`/`hidden:true` so it doesn't clutter the
 desk-ui Files menu.

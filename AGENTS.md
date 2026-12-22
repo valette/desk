@@ -28,19 +28,50 @@ implement actions itself — action execution lives in `desk-base`
    them — root (`/`) or arbitrary absolute paths are rejected by
    `validatePath` ("path ... not allowed"). Test/demo paths should use `data/...`
    or `code/...`.
-3. **Authentication**: HTTP Basic auth. `id` is read from
-   `<rootDir>/password.json` (stored as a SHA-256 hash); if absent, the default
-   `{ username: process.env.USER, password: "password" }` is converted and
-   written on first launch. The Socket.IO connection is authenticated from
-   `socket.request.headers.authorization`.
+3. **Authentication**: HTTP Basic auth, with an optional revocable **temporary
+   access key** as an alternative credential (off by default — Basic auth is
+   untouched until a key exists). `id` is read from `<rootDir>/password.json`
+   (chmod 0600): `sha256` holds the password hash, `tokenHash` the SHA-256 of
+   the access key — **never the plaintext key**. If the file is absent, the
+   default `{ username: process.env.USER, password: "password" }` is converted
+   and written on first launch. The key is accepted as
+   `Authorization: Bearer <key>` (HTTP and the Socket.IO handshake alike) or as
+   a `?token=<key>` query parameter that bootstraps a **token-bound** `deskAuth`
+   cookie (`token:<keyId>.<hmac>`, signed over the live key hash and expiry so
+   revocation/expiry immediately invalidates bootstrapped cookie sessions and
+   disconnects active token sockets; HTML requests then get a `302` to the same
+   URL with the token stripped, even when a valid cookie is already present, so
+   it leaves the address bar and history). Scoped multi-keys live in
+   `<rootDir>/agent-keys.json` (chmod 0600, hashes only; presets `ui-dev`,
+   `read-only`, `full`, plus custom scopes) with `list`, `revoke` by `keyId`,
+   and `revokeAll` support via `accessKey`. Token-authenticated sockets cannot
+   change passwords or issue/revoke access keys (read-only `status` is allowed),
+   and secret files (`password.json`, `agent-keys.json`, `agent-keys.log`) are
+   never served over HTTP.
+   Every response sets `Referrer-Policy: no-referrer`; cookies are marked
+   `Secure` only when `req.secure` (direct TLS or a trusted reverse proxy). See
+   `agent-control-plan.md` for the agent-facing roadmap built on this.
 4. **Socket protocol** (client → server): `action`, `setEmitLog`, `newTerminal`,
-   `password`, ... Server → client: `actions updated` (settings on connect),
-   `action started`, `action finished`, `actionEvent` (stdout/stderr/output),
-   `log`.
+   `accessKey` (issue/revoke/status), `password`, ... Server → client:
+   `actions updated` (settings on connect), `action started`, `action finished`,
+   `actionEvent` (stdout/stderr/output), `log`.
 5. **Serving**: `homeURL` (`/` or `/DESK_PREFIX/`) serves `desk-ui`'s
    `compiled/dist` (from `node_modules`) as static, then `deskDir` (with
    dotfiles allowed), then a directory listing. Socket.IO path is
-   `<homeURL>socket.io`.
+   `<homeURL>socket.io`. Authenticated HTTP-first agent endpoints are mounted via
+   `lib/agent.js` at `<homeURL>agent`:
+   - `GET <homeURL>agent` (JSON or Markdown via `?format=md` / `Accept: text/markdown`) — runtime `?script=` guide, versions, scoped `dataDirs`, endpoints
+   - `GET <homeURL>agent/guide/<name>` (`AGENTS.md`, `CLAUDE.md`, `LLM_GUIDE.md`)
+   - `GET <homeURL>agent/api?q=<term>&limit=30` — compact API search over `apiviewer.json`
+   - `GET <homeURL>agent/api/<ClassName>?inherited=1` — compact class reference (JSON or Markdown)
+   - `GET <homeURL>agent/ls[/<dataDir>[/<path>]]` — directory listing (scoped)
+   - `GET`/`PUT <homeURL>agent/files/<dataDir>/<path>` — direct file read/write (`PUT` requires `Authorization` or `X-Desk-Agent` header for CSRF protection)
+   - `GET <homeURL>agent/search?q=<term>&roots=...` — `search_files` HTTP wrapper (scoped)
+   Scoped key storage and enforcement live in `lib/agent-keys.js` (keeping
+   `desk-base/lib/cl-rpc.js` auth-agnostic). `agent/agent.json` (loaded only
+   when `DESK_NO_AGENT` is unset) exposes hidden `apidata`, `desk-ui-docs`, and
+   `agent-ui` dataDirs plus `init: ["agent-ui/init.js"]`. `.js` files served
+   from `deskDir` set `Cache-Control: no-cache` for fast `?script=` iteration.
 
 ## Environment variables
 
@@ -51,6 +82,7 @@ implement actions itself — action execution lives in `desk-base`
 | `DESK_PREFIX` | URL path prefix, e.g. `desk` → served under `/desk/`. |
 | `DESK_SINGLE` | Disables the IPC server and cron cache cleaner (used in tests). |
 | `DESK_LOCAL_ONLY` | Only accept logins from the same machine as the server (loopback). |
+| `DESK_NO_AGENT` | Disables all agent functionality at startup (`agent/agent.json`, `apidata`/`desk-ui-docs`/`agent-ui`, `/agent/*`, `agent-keys.json`, and all token/Bearer/`?token=`/`accessKey` auth). |
 | `USER` | Default username when `password.json` is absent. |
 
 ## Testing

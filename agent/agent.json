@@ -1,0 +1,22 @@
+{
+	"dataDirs" : {
+		"apidata": {
+			"path" : "./../node_modules/desk-ui/compiled/dist/resource/apidata",
+			"listed" : false,
+			"hidden" : true
+		},
+		"desk-ui-docs": {
+			"path" : "./../node_modules/desk-ui/docs",
+			"listed" : false,
+			"hidden" : true
+		},
+		"agent-ui": {
+			"path" : "./ui",
+			"listed" : false,
+			"hidden" : true
+		}
+	},
+	"init" : [
+		"agent-ui/init.js"
+	]
+}
