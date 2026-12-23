@@ -206,8 +206,7 @@ agent, a CI job, or a plain browser tab.
   use, but browser sessions that already bootstrapped a `deskAuth` cookie from
   it keep working until that cookie expires.
 - Action execution, the `password` event and `validatePath` dataDir rules are
-  unchanged: the key grants the same account scope as Basic auth, no more
-  (per-key scoping is on the roadmap — see `agent-control-plan.md`).
+  unchanged: the key grants the same account scope as Basic auth, no more.
 
 ### Root directory and exposed directories
 

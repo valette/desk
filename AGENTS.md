@@ -51,8 +51,7 @@ implement actions itself — action execution lives in `desk-base`
    action config JSON file (e.g. `<rootDir>/extensions/*.json`), or disabled
    permanently at startup via `DESK_NO_AGENT=1`.
    Every response sets `Referrer-Policy: no-referrer`; cookies are marked
-   `Secure` only when `req.secure` (direct TLS or a trusted reverse proxy). See
-   `agent-control-plan.md` for the agent-facing roadmap built on this.
+   `Secure` only when `req.secure` (direct TLS or a trusted reverse proxy).
 4. **Socket protocol** (client → server): `action`, `setEmitLog`, `newTerminal`,
    `accessKey` (issue/revoke/status), `password`, ... Server → client:
    `actions updated` (settings on connect), `action started`, `action finished`,
