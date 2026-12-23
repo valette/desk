@@ -331,7 +331,7 @@ const app = express()
 		return compress.filter( req, res ) || /\.vtk$/i.test( req.path );
 
 	} } ) )
-	.set( 'trust proxy', true )
+	.set( 'trust proxy', 'loopback' )
 	.use( express.urlencoded( { limit : '10mb', extended : true } ) )
 	.post( path.join( homeURL, '/upload' ), ( req, res ) => {
 
@@ -667,8 +667,12 @@ io.on( 'connection', socket => {
 	} catch ( e ) { return socket.disconnect(); }
 
 	socket._deskAuth = auth;
-	const ip = ( socket.client.conn.request.headers[ 'x-forwarded-for' ]
-		|| socket.handshake.address ).split( ":" ).pop();
+	const forwarded = isLoopback( socket.handshake.address )
+		&& socket.client.conn.request.headers[ 'x-forwarded-for' ];
+	const rawIp = forwarded
+		? String( forwarded ).split( ',' ).pop().trim()
+		: socket.handshake.address;
+	const ip = String( rawIp || '' ).split( ':' ).pop();
 
 	log( new Date().toString() + ': connect : ' + ip + ( auth.kind === 'token' ? ' (token:' + auth.keyId + ')' : '' ) );
 	socket.emit( "actions updated", actions.getSettings() );
