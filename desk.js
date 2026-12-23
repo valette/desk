@@ -186,8 +186,11 @@ function isLocalClient ( remoteAddress, headers ) {
 	if ( !isLoopback( remoteAddress ) ) return false;
 	const forwarded = headers && headers[ 'x-forwarded-for' ];
 	if ( !forwarded ) return true;
-	const client = String( forwarded ).split( ',' )[ 0 ].trim();
-	return isLoopback( client );
+	const parts = String( forwarded ).split( ',' ).map( s => s.trim() ).filter( Boolean );
+	if ( !parts.length ) return true;
+	// Use the last hop (appended by the same-machine proxy), not the first
+	// client-supplied entry which a remote client can spoof.
+	return isLoopback( parts[ parts.length - 1 ] );
 
 }
 
