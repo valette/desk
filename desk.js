@@ -335,7 +335,7 @@ const app = express()
 	.use( express.urlencoded( { limit : '10mb', extended : true } ) )
 	.post( path.join( homeURL, '/upload' ), ( req, res ) => {
 
-		if ( !actions.getSettings().permissions ) return;
+		if ( !actions.getSettings().permissions ) return res.sendStatus( 403 );
 		let outputDir = null, relDir = null;
 		const files = [];
 		const form = new formidable.IncomingForm( {
@@ -397,7 +397,15 @@ const app = express()
 
 				const file = files.pop();
 				log( "file : " + file.filepath.toString() );
-				const fullName = path.join( outputDir, file.originalFilename );
+				const safeName = path.basename( String( file.originalFilename || 'upload' ).replace( /\\/g, '/' ) );
+				if ( !safeName || safeName === '.' || safeName === '..' ) {
+
+					log( "upload error : invalid filename : " + file.originalFilename );
+					await fs.remove( file.filepath.toString() ).catch( () => {} );
+					return res.status( 400 ).send( 'invalid filename' );
+
+				}
+				const fullName = path.join( outputDir, safeName );
 				let newFile, index = 0;
 
 				do {
