@@ -931,5 +931,6 @@ if ( actions.getSettings().permissions ) io.of( '/xterm' ).on( 'connection', soc
 
 } );
 
-server.listen( port );
+const listenHost = process.env.DESK_HOST || '127.0.0.1';
+server.listen( port, listenHost );
 log ( "server running : " + baseURL + "localhost:" + port + homeURL );
