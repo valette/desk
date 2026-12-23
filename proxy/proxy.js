@@ -271,10 +271,7 @@ function updateRoutes() {
 		subdomains = envSub !== undefined ? ( envSub === '1' ) : !!newRoutes.subdomains;
 		baseDomain = String( baseURL ).toLowerCase();
 
-		// strip any port from baseURL to build the upstream host (per-user desk
-		// servers each listen on their own port, not the proxy's)
-		const targetHost = String( baseURL ).replace( /:\d+$/, '' );
-
+		// Per-user desk servers bind to loopback (127.0.0.1) by default.
 		for( let [ user, port ] of Object.entries( newRoutes.ports ) ) {
 
 			// subdomain mode routes by user.baseURL, otherwise by baseURL/user
@@ -284,7 +281,7 @@ function updateRoutes() {
 
 			routes[ key ] = {
 
-				target : 'http://' + targetHost + ':' + port
+				target : 'http://127.0.0.1:' + port
 
 			};
 
