@@ -256,6 +256,7 @@ const app = express()
 		// (direct TLS via privatekey.pem, or terminated at a reverse proxy,
 		// which "trust proxy" surfaces through req.secure).
 		const secureCookies = { ...cookieOptions, secure : !!req.secure };
+		const homeURLCookie = { ...secureCookies, path : homeURL };
 
 		try {
 
@@ -268,7 +269,7 @@ const app = express()
 
 				req._deskAuth = queryAuth;
 				req._deskAuthMethod = 'query';
-				res.cookie( 'homeURL', homeURL, secureCookies );
+				res.cookie( 'homeURL', homeURL, homeURLCookie );
 				if ( id.username !== undefined ) res.cookie( authCookie, tokenAuthCookieValue( queryAuth ), {
 					...secureCookies, httpOnly : true, sameSite : 'lax', path : homeURL } );
 
@@ -291,6 +292,7 @@ const app = express()
 
 				req._deskAuth = cookieAuth;
 				req._deskAuthMethod = 'cookie';
+				res.cookie( 'homeURL', homeURL, homeURLCookie );
 				if ( req.query && req.query.token && /text\/html/i.test( req.headers.accept || '' ) ) {
 
 					const clean = new URL( req.originalUrl, 'http://desk' );
@@ -305,7 +307,7 @@ const app = express()
 			const auth = authenticate( req.headers.authorization );
 			req._deskAuth = auth;
 			req._deskAuthMethod = 'header';
-			res.cookie( 'homeURL', homeURL, secureCookies );
+			res.cookie( 'homeURL', homeURL, homeURLCookie );
 			if ( id.username !== undefined ) {
 				const cookieVal = auth.kind === 'token' ? tokenAuthCookieValue( auth ) : authCookieValue();
 				res.cookie( authCookie, cookieVal, {
@@ -315,7 +317,7 @@ const app = express()
 
 		} catch ( e ) {
 
-			res.cookie( 'homeURL', homeURL, secureCookies );
+			res.cookie( 'homeURL', homeURL, homeURLCookie );
 			res.setHeader( 'WWW-Authenticate', `Basic realm="desk${homeURL}"` );
 			res.sendStatus( 401 );
 
