@@ -110,10 +110,11 @@ const AGENT_DIRS   = new Set( [ 'apidata', 'desk-ui-docs', 'agent-ui' ] );
 
 function normalizedRelPath ( reqPath ) {
 
-	const stripped = reqPath.startsWith( homeURL ) ? reqPath.slice( homeURL.length ) : reqPath.replace( /^\/+/, '' );
-	let decoded = stripped;
-	try { decoded = decodeURIComponent( stripped ); } catch ( e ) {}
-	return path.posix.normalize( decoded ).replace( /^\/+/, '' );
+	let decoded = reqPath;
+	try { decoded = decodeURIComponent( reqPath ); } catch ( e ) {}
+	const norm = path.posix.normalize( decoded );
+	const stripped = norm.startsWith( homeURL ) ? norm.slice( homeURL.length ) : norm.replace( /^\/+/, '' );
+	return stripped.replace( /^\/+/, '' );
 
 }
 
@@ -199,8 +200,27 @@ const app = express()
 
 		}
 
+		// Reject malformed encodings and path traversal segments before any
+		// authorization or static-file check.
+		let decodedPath;
+		try {
+
+			decodedPath = decodeURIComponent( req.path );
+
+		} catch ( e ) {
+
+			return res.sendStatus( 400 );
+
+		}
+		if ( decodedPath.replace( /\\/g, '/' ).split( '/' ).includes( '..' ) ) {
+
+			return res.sendStatus( 400 );
+
+		}
+
 		// Never expose server secret files over HTTP, even to authenticated users.
-		if ( SECRET_FILES.has( normalizedRelPath( req.path ).toLowerCase() ) ) {
+		const relPath = normalizedRelPath( req.path );
+		if ( SECRET_FILES.has( relPath.toLowerCase() ) ) {
 
 			return res.sendStatus( 403 );
 
@@ -216,7 +236,8 @@ const app = express()
 
 		}
 
-		if ( publicDirs[ req.path.slice( homeURL.length ).split( '/' )[ 0 ] ] ) {
+		const topDir = relPath.split( '/' )[ 0 ];
+		if ( Object.prototype.hasOwnProperty.call( publicDirs, topDir ) ) {
 
 			res.setHeader( 'Referrer-Policy', 'no-referrer' );
 			return next();
@@ -413,7 +434,7 @@ const app = express()
 			next();
 
 		},
-		express.static( deskDir, { dotfiles : "allow" } ),
+		express.static( deskDir, { dotfiles : "deny" } ),
 		directory( deskDir ) );
 
 let server, baseURL = "http://";
@@ -448,16 +469,16 @@ function log ( message ) {
 log( "Start : " + new Date().toLocaleString() );
 if ( localOnly ) log( "local only : only clients from the same computer are allowed" );
 
-let publicDirs = {};
+let publicDirs = Object.create( null );
 
 function updatePublicDirs () {
 
 	const dirs = actions.getSettings().dataDirs;
-	publicDirs = {};
+	publicDirs = Object.create( null );
 
 	for ( let [ dir, props ] of Object.entries( dirs ) ) {
 
-		if ( props.public ) publicDirs[ dir ] = true;
+		if ( props && props.public ) publicDirs[ dir ] = true;
 
 	}
 
